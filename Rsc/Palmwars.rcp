@@ -9,7 +9,10 @@ BEGIN
 
     PULLDOWN "Options"
     BEGIN
-        MENUITEM "About Palmwars" ID About
+        MENUITEM "Dark theme" ID DarkTheme
+        MENUITEM "Light theme" ID LightTheme
+        MENUITEM SEPARATOR
+        MENUITEM "About Palmwars 2" ID About
     END
 END
 
@@ -17,47 +20,68 @@ MENU ID PalmwarsSmallMenu
 BEGIN
     PULLDOWN "Options"
     BEGIN
-        MENUITEM "About Palmwars" ID About
+        MENUITEM "Dark theme" ID DarkTheme
+        MENUITEM "Light theme" ID LightTheme
+        MENUITEM SEPARATOR
+        MENUITEM "About Palmwars 2" ID About
     END
 END
 
 FORM ID PalmwarsStartForm AT (0 0 160 160)
 MENUID PalmwarsSmallMenu
 BEGIN
-    TITLE "Palmwars"
+    TITLE "Palmwars 2"
+    FORMBITMAP AT (5 17) BITMAP PalmwarsBitmap
 
-    LABEL "Players" ID PlayersLabel AT (7 61)
+    LABEL "Players" ID PlayersLabel AT (6 50)
+    PUSHBUTTON "1" ID NumPlayers1 AT (50 50 12 AUTO) GROUP 1
+    PUSHBUTTON "2" ID NumPlayers2 AT (PrevRight+1 50 12 AUTO) GROUP 1
+    PUSHBUTTON "3" ID NumPlayers3 AT (PrevRight+1 50 12 AUTO) GROUP 1
+    PUSHBUTTON "4" ID NumPlayers4 AT (PrevRight+1 50 12 AUTO) GROUP 1
 
-    PUSHBUTTON "1" ID NumPlayers1 AT (43 61 AUTO AUTO) GROUP 1
-    PUSHBUTTON "2" ID NumPlayers2 AT (55 61 AUTO AUTO) GROUP 1
-    PUSHBUTTON "3" ID NumPlayers3 AT (67 61 AUTO AUTO) GROUP 1
-    PUSHBUTTON "4" ID NumPlayers4 AT (79 61 AUTO AUTO) GROUP 1
+    LABEL "Palm" ID PalmLabel AT (6 65)
+    POPUPTRIGGER "Off" ID PalmTrigger AT (30 65 54 AUTO) LEFTANCHOR
+    LIST "Off" "Level 1" "Level 2" "Level 3" "Level 4" "Level 5" ID PalmList AT (32 50 50 AUTO) NONUSABLE VISIBLEITEMS 6
+    POPUPLIST ID PalmTrigger PalmList
 
-    CHECKBOX "With Palm" ID MabsCheckbox AT (98 61 AUTO AUTO)
+    LABEL "Armies" ID ArmiesLabel AT (92 65)
+    POPUPTRIGGER "5" ID ArmiesTrigger AT (124 65 30 AUTO) LEFTANCHOR
+    LIST "1" "2" "3" "4" "5" "6" "7" "8" "9" ID ArmiesList AT (126 40 20 AUTO) NONUSABLE VISIBLEITEMS 9
+    POPUPLIST ID ArmiesTrigger ArmiesList
 
-    LABEL "Player 1" ID Player1Label AT (25 83)
-    FIELD ID Player1Name AT (64 83 70 AUTO) EDITABLE UNDERLINED SINGLELINE MAXCHARS 10 AUTOSHIFT
+    LABEL "1" ID Player1Label AT (6 84)
+    FIELD ID Player1Name AT (16 84 66 AUTO) EDITABLE UNDERLINED SINGLELINE MAXCHARS 10 AUTOSHIFT
+    POPUPTRIGGER "Human" ID Player1Type AT (90 84 60 AUTO) LEFTANCHOR
+    LIST "Human" "CPU level 1" "CPU level 2" "CPU level 3" "CPU level 4" "CPU level 5" ID Player1TypeList AT (88 50 70 AUTO) NONUSABLE VISIBLEITEMS 6
+    POPUPLIST ID Player1Type Player1TypeList
 
-    LABEL "Player 2" ID Player2Label AT (25 95)
-    FIELD ID Player2Name AT (64 95 70 AUTO) EDITABLE UNDERLINED SINGLELINE MAXCHARS 10 AUTOSHIFT
+    LABEL "2" ID Player2Label AT (6 97)
+    FIELD ID Player2Name AT (16 97 66 AUTO) EDITABLE UNDERLINED SINGLELINE MAXCHARS 10 AUTOSHIFT
+    POPUPTRIGGER "Human" ID Player2Type AT (90 97 60 AUTO) LEFTANCHOR
+    LIST "Human" "CPU level 1" "CPU level 2" "CPU level 3" "CPU level 4" "CPU level 5" ID Player2TypeList AT (88 50 70 AUTO) NONUSABLE VISIBLEITEMS 6
+    POPUPLIST ID Player2Type Player2TypeList
 
+    LABEL "3" ID Player3Label AT (6 110)
+    FIELD ID Player3Name AT (16 110 66 AUTO) EDITABLE UNDERLINED SINGLELINE MAXCHARS 10 AUTOSHIFT
+    POPUPTRIGGER "Human" ID Player3Type AT (90 110 60 AUTO) LEFTANCHOR
+    LIST "Human" "CPU level 1" "CPU level 2" "CPU level 3" "CPU level 4" "CPU level 5" ID Player3TypeList AT (88 50 70 AUTO) NONUSABLE VISIBLEITEMS 6
+    POPUPLIST ID Player3Type Player3TypeList
 
-    LABEL "Player 3" ID Player3Label  AT (25 107)
-    FIELD ID Player3Name AT (64 107 70 AUTO) EDITABLE UNDERLINED SINGLELINE MAXCHARS 10 AUTOSHIFT
+    LABEL "4" ID Player4Label AT (6 123)
+    FIELD ID Player4Name AT (16 123 66 AUTO) EDITABLE UNDERLINED SINGLELINE MAXCHARS 10 AUTOSHIFT
+    POPUPTRIGGER "Human" ID Player4Type AT (90 123 60 AUTO) LEFTANCHOR
+    LIST "Human" "CPU level 1" "CPU level 2" "CPU level 3" "CPU level 4" "CPU level 5" ID Player4TypeList AT (88 50 70 AUTO) NONUSABLE VISIBLEITEMS 6
+    POPUPLIST ID Player4Type Player4TypeList
 
-    LABEL "Player 4" ID Player4Label  AT (25 119)
-    FIELD ID Player4Name AT (64 119 70 AUTO) EDITABLE UNDERLINED SINGLELINE MAXCHARS 10 AUTOSHIFT
-
-    BUTTON "Choose sector..." ID BeginButton AT (CENTER 141 72 12) LEFTANCHOR FRAME FONT 0
-
-    FORMBITMAP AT (5 19) BITMAP PalmwarsBitmap
+    GRAFFITISTATEINDICATOR AT (148 146)
+    BUTTON "Choose sector..." ID BeginButton AT (CENTER 143 72 12) LEFTANCHOR FRAME FONT 0
 END
 
 FORM ID PalmwarsGameForm AT (0 0 160 160)
 MENUID PalmwarsMenuBar
 DEFAULTBTNID CancelButton
 BEGIN
-    TITLE "Palmwars"
+    TITLE "Palmwars 2"
 END
 
 FORM ID PalmwarsNumArmiesForm AT (2 102 156 56)
@@ -83,9 +107,9 @@ END
 FORM ID PalmwarsAboutForm AT (2 2 156 156)
 MODAL
 BEGIN
-    TITLE "About Palmwars"
+    TITLE "About Palmwars 2"
     FORMBITMAP AT (3 17) BITMAP PalmwarsBitmap
-    LABEL "version 2.1" ID Label AT (CENTER 48)
+    LABEL "version 2.7 (Palmwars2)" ID Label AT (CENTER 48)
     LABEL "Based on the game Mabwar," ID Label AT (CENTER 66)
     LABEL "originally for the BBC Micro" ID Label AT (CENTER 78)
     LABEL "http://www.palmstuff.co.uk/" ID Label AT(CENTER 96)
@@ -96,7 +120,7 @@ END
 ALERT ID PlayerNamesAlert
 INFORMATION
 BEGIN
-    TITLE "Palmwars"
+    TITLE "Palmwars 2"
     MESSAGE "You must fill in player names before you can start."
     BUTTONS "OK"
 END
@@ -104,7 +128,7 @@ END
 ALERT ID InsufficientPlayersAlert
 INFORMATION
 BEGIN
-    TITLE "Palmwars"
+    TITLE "Palmwars 2"
     MESSAGE "You must have more than one player if you aren't playing with Mabs."
     BUTTONS "OK"
 END
@@ -120,17 +144,17 @@ BITMAP ID RightArrowSelBitmap "rightarrowsel.bmp"
 
 FORM ID PalmwarsSectorForm  AT ( 0 0 160 160 )
 MENUID PalmwarsSmallMenu
-FRAME
 BEGIN
-    TITLE "Palmwars"
-    BUTTON "Begin" ID BeginButton AT (CENTER 141 36 12) LEFTANCHOR FRAME FONT 0
-    FORMBITMAP AT (5 19) BITMAP PalmwarsBitmap
-    BUTTON "" ID RightArrowButton  AT (127 81 8 AUTO) BITMAPID RightArrowBitmap GRAPHICAL NOFRAME SELECTEDBITMAPID RightArrowSelBitmap
-    BUTTON "" ID LeftArrowButton  AT (20 81 8 AUTO) BITMAPID LeftArrowBitmap GRAPHICAL NOFRAME SELECTEDBITMAPID LeftArrowSelBitmap
-    LABEL "Sector M" ID SectorName  AT (CENTER 115)
+    TITLE "Choose sector"
+    BUTTON "" ID LeftArrowButton  AT (50 120 8 AUTO) BITMAPID LeftArrowBitmap GRAPHICAL NOFRAME SELECTEDBITMAPID LeftArrowSelBitmap
+    BUTTON "" ID RightArrowButton AT (102 120 8 AUTO) BITMAPID RightArrowBitmap GRAPHICAL NOFRAME SELECTEDBITMAPID RightArrowSelBitmap
+    BUTTON "Back" ID BackButton AT (20 146 50 12) LEFTANCHOR FRAME FONT 0
+    BUTTON "Begin" ID BeginButton AT (90 146 50 12) LEFTANCHOR FRAME FONT 0
 END
 
-VERSION ID Version "2.1"
+VERSION ID Version "2.7"
+
+APPLICATIONICONNAME ID AppIconName "Palmwars2"
 
 ICONFAMILYEX
 BEGIN

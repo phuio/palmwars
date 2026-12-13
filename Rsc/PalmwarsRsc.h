@@ -105,3 +105,24 @@
 #define	LeftArrowButton	1007
 #define	LeftArrowSelBitmap	1018
 #define	RightArrowSelBitmap	1019
+
+/* Palmwars2 */
+#define	AppIconName	1000
+#define	BackButton	1041
+#define	PalmLabel	1030
+#define	PalmTrigger	1031
+#define	PalmList	1032
+#define	Player1Type	1033
+#define	Player2Type	1034
+#define	Player3Type	1035
+#define	Player4Type	1036
+#define	Player1TypeList	1037
+#define	Player2TypeList	1038
+#define	Player3TypeList	1039
+#define	Player4TypeList	1040
+#define	ArmiesLabel	1042
+#define	ArmiesTrigger	1043
+#define	ArmiesList	1044
+#define	DarkTheme	1050
+#define	LightTheme	1051
+#define	MenuSep1	1052

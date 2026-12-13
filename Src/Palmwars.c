@@ -9,6 +9,10 @@
  *
  * Still to do:
  *   - It hung when playing a one player vs Mabs game at one point
+ *
+ * Palmwars2 (2026): 12 extra sectors (O..Z), Palm levels 1-5 (level 1 =
+ * the original Mabs logic, 2-5 in PalmwarsAI.c), own creator ID 'RML2'
+ * so it installs next to the original Palmwars.
  ************************************************************************/
 
 #include <PalmOS.h>
@@ -30,6 +34,8 @@ IndexedColorType  littleStarColour;
 IndexedColorType  littleStarColourB;
 IndexedColorType  backgroundColour;
 IndexedColorType  starOutlineColour;
+IndexedColorType  playerRing[MAX_PLAYERS+2];     /* star ring colour         */
+UInt8             playerRingW[MAX_PLAYERS+2];    /* ring width 1 or 2 pixels */
 IndexedColorType  starTextColour;
 IndexedColorType  starSelectedColour;
 IndexedColorType  bottomBackgroundColour;
@@ -86,8 +92,8 @@ static void PalmwarsTurnPrompt(void);
 static void PalmwarsNextStage(void);
 static void PalmwarsClearTextArea(void);
 static void PalmwarsMabsTurn(void);
-static void PalmwarsMabAttack(void);
-static void PalmwarsMabCombat(int f, int t);
+static void PalmwarsMabAttack(UInt8 me);
+static void PalmwarsMabCombat(int f, int t, UInt8 me);
 static UInt8 PalmwarsShowArmiesForm(UInt8 fromStar);
 static void PalmwarsReinforce(UInt8 player);
 static void PalmwarsCombat(UInt8 from, UInt8 to, UInt8 numArmies);
@@ -98,6 +104,70 @@ static void PalmwarsInitialiseAppPrefs(PWGAMESTATE* state);
 static void PalmwarsResetState(void);
 static void PalmwarsSetupGameDrawParameters(void);
 static void PalmwarsSetupPreviewDrawParameters(void);
+static UInt8 PalmwarsPalmLevel(void);
+static UInt16 RandomNum(UInt16 n);
+#include "PalmwarsAI.h"
+static void PalmwarsAiTurn(UInt8 level);
+static void PalmwarsExecuteAiMove(UInt8 player, AiMove *mv);
+static void PalmwarsPickStart(UInt8 star);
+static UInt8 PalmwarsCpuLevel(UInt8 player);
+static Boolean PalmwarsCpuToMove(void);
+static void PalmwarsCpuStep(void);
+static void PalmwarsDrawMapSystem(UInt8 system);
+static void PalmwarsDrawSectorScreen(void);
+static void PalmwarsChangeSector(Int16 delta);
+static void PalmwarsSetupThumbDrawParameters(int x0);
+static void PalmwarsSetPopup(FormPtr frm, UInt16 trigger, UInt16 list, Int16 sel);
+static Int16 PalmwarsGetPopup(FormPtr frm, UInt16 list);
+static Boolean PalmwarsReadStartForm(FormPtr frm);
+static Boolean PalmwarsThemeMenu(UInt16 itemID, UInt16 formID);
+
+
+/************************************************************************
+ *
+ * Computer opponent levels 2-5 (shared with the test harness)
+ *
+ ************************************************************************/
+static unsigned int AiRand(unsigned int n)
+{
+    return RandomNum((UInt16)n);
+}
+
+#include "PalmwarsAI.c"
+
+#define PALM_LEVEL     gd.reserved[0]      /* 0 (old prefs) = level 1             */
+#define PLAYER_TYPE(p) gd.reserved[p]      /* players 1..4: 0 human, 1..5 CPU level */
+#define START_ARMIES   gd.reserved[5]      /* players' start armies 1..9, 0 = 5     */
+#define THEME          gd.reserved[6]      /* 0 auto, 1 dark, 2 light               */
+#define THEME_DARK     1
+#define THEME_LIGHT    2
+
+static UInt8 PalmwarsTheme(void)
+{
+    if (THEME == THEME_DARK || THEME == THEME_LIGHT) return THEME;
+    return useColour ? THEME_DARK : THEME_LIGHT;   // grey screens read better light
+}
+
+static UInt8 PalmwarsStartArmies(void)
+{
+    return (START_ARMIES >= 1 && START_ARMIES <= 9) ? START_ARMIES : 5;
+}
+
+#define THUMB_Y      114
+#define THUMB_W      44
+#define THUMB_H      24
+#define THUMB_PREV_X 2
+#define THUMB_NEXT_X 114
+
+static Boolean gGameFormActive = false;
+
+static const char *sectorNames[] =
+{
+    "Classic", "Classic", "Classic", "Classic", "Classic", "Classic", "Classic",
+    "Classic", "Classic", "Classic", "Classic", "Classic", "Classic", "Classic",
+    "Ring", "Twin Galaxies", "Grid", "Spiral", "Hub", "Archipelago",
+    "River", "Honeycomb", "Duel", "Fortress", "Diamond", "Constellation"
+};
 
 
 /************************************************************************ 
@@ -182,7 +252,9 @@ static void EventLoop(void)
     
     do
     {
-        EvtGetEvent(&event, evtWaitForever);
+        // Computer players move on nilEvents, so the UI stays alive
+        EvtGetEvent(&event, (gGameFormActive && PalmwarsCpuToMove()) ?
+                            (Int32)SysTicksPerSecond() / 2 : evtWaitForever);
         if (! SysHandleEvent(&event))
             if (! MenuHandleEvent(0, &event, &error))
                 if (! ApplicationHandleEvent(&event))
@@ -305,18 +377,18 @@ static Boolean PalmwarsStartFormHandleEvent(EventPtr event)
     FormType    *form;
     ControlType *ctl;
     FieldPtr     fld;
-    Boolean      handled;
-    Boolean      playerNameNotFilled = false;
-    Boolean      notEnoughPlayers = false;
-    Char        *string;
+    Boolean      handled = false;
     UInt16       objID;
     UInt8        i;
-
-    handled = false;
 
     switch (event->eType)
     {
         case menuEvent:     
+            if (PalmwarsThemeMenu(event->data.menu.itemID, FrmGetActiveFormID()))
+            {
+                handled = true;
+                break;
+            }
             switch(event->data.menu.itemID)
             {
                 case About:
@@ -335,66 +407,16 @@ static Boolean PalmwarsStartFormHandleEvent(EventPtr event)
                 case NumPlayers2:
                 case NumPlayers3:
                 case NumPlayers4:
-                {
-                    // Read number of players
                     objID = FrmGetObjectId(frm, FrmGetControlGroupSelection(frm, 1));
                     gd.numPlayers = objID - NumPlayers1 + 1;
-
                     PalmwarsSetStartFormUsable(frm);
-                    
-                    for (i=gd.numPlayers + 1; i<=MAX_PLAYERS; i++)
-                        StrPrintF(gd.playerNames[i], "Player%d", i);
-                            			         
                     break;
-                }
                     
                 case BeginButton:
-                {
-                    // Is Mabs playing?
-                    ctl = FrmGetObjectPtr(frm, FrmGetObjectIndex(frm, MabsCheckbox));
-                    gd.withMabs = CtlGetValue(ctl);
-
-                    // Read number of players
-                    objID = FrmGetObjectId(frm, FrmGetControlGroupSelection(frm, 1));
-                    gd.numPlayers = objID - NumPlayers1 + 1;
-
-                    for (i=1; i<=gd.numPlayers; i++)
-                    {
-                        // Read player name field
-                        fld = FrmGetObjectPtr(frm, FrmGetObjectIndex(frm, Player1Name + i - 1));
-
-                        // Check player name is filled
-                        string = FldGetTextPtr(fld);
-                        if (string)
-                        {
-                            StrCopy(gd.playerNames[i], string);
-                        }
-                        else
-                        {
-                            playerNameNotFilled = true;
-                            break;
-                        }
-                    }
-
-                    if ((gd.numPlayers == 1) && (!gd.withMabs))
-                        notEnoughPlayers = true;
-
-                    // Pop up any alerts, if relevant, or go to main game
-                    if (notEnoughPlayers)
-                    {
-                        FrmAlert(InsufficientPlayersAlert);
-                    }
-                    else if (playerNameNotFilled)
-                    {
-                        FrmAlert(PlayerNamesAlert);
-                    }
-                    else
-                    {
+                    if (PalmwarsReadStartForm(frm))
                         FrmGotoForm(PalmwarsSectorForm);
-                    }
-
                     handled = true;
-                }
+                    break;
             }
             break;
     
@@ -407,28 +429,96 @@ static Boolean PalmwarsStartFormHandleEvent(EventPtr event)
             ctl = FrmGetObjectPtr(frm, FrmGetObjectIndex(frm, NumPlayers1 + gd.numPlayers - 1));
             CtlSetValue(ctl, 1);
             
-            // Set player names
-			for (i=1; i<=gd.numPlayers; i++)
-			{
-	            fld = FrmGetObjectPtr(frm, FrmGetObjectIndex(frm, Player1Name + i - 1));
-	            FldInsert(fld, gd.playerNames[i], StrLen(gd.playerNames[i]));
-			}
+            // Player names and types (all four rows keep their values)
+            for (i=1; i<=MAX_PLAYERS; i++)
+            {
+                fld = FrmGetObjectPtr(frm, FrmGetObjectIndex(frm, Player1Name + i - 1));
+                FldInsert(fld, gd.playerNames[i], StrLen(gd.playerNames[i]));
+                PalmwarsSetPopup(frm, Player1Type + i - 1, Player1TypeList + i - 1,
+                                 PalmwarsCpuLevel(i));
+            }
+
+            // Palm opponent: Off or level 1-5; players' start armies 1-9
+            PalmwarsSetPopup(frm, PalmTrigger, PalmList, gd.withMabs ? PalmwarsPalmLevel() : 0);
+            PalmwarsSetPopup(frm, ArmiesTrigger, ArmiesList, PalmwarsStartArmies() - 1);
 
             PalmwarsSetStartFormUsable(frm);
-
-            // Set Mabs
-            ctl = FrmGetObjectPtr(frm, FrmGetObjectIndex(frm, MabsCheckbox));
-            CtlSetValue(ctl, gd.withMabs);
-
-            // Draw the form
-            FrmDrawForm(FrmGetActiveForm());
-
-            // Mark this event as handled
+            FrmDrawForm(frm);
             handled = true;
             break;
     }
 
     return(handled);
+}
+
+
+/************************************************************************
+ *
+ * FUNCTION:    PalmwarsReadStartForm
+ *
+ * DESCRIPTION: Store the start form settings in gd; false if not valid
+ *
+ ************************************************************************/
+static Boolean PalmwarsReadStartForm(FormPtr frm)
+{
+    FieldPtr fld;
+    Char    *string;
+    Int16    level;
+    UInt8    i;
+
+    gd.numPlayers = FrmGetObjectId(frm, FrmGetControlGroupSelection(frm, 1)) - NumPlayers1 + 1;
+
+    START_ARMIES = (UInt8)(PalmwarsGetPopup(frm, ArmiesList) + 1);
+
+    level = PalmwarsGetPopup(frm, PalmList);
+    gd.withMabs = (level > 0);
+    if (level > 0) PALM_LEVEL = (UInt8)level;
+
+    for (i = 1; i <= gd.numPlayers; i++)
+    {
+        PLAYER_TYPE(i) = (UInt8)PalmwarsGetPopup(frm, Player1TypeList + i - 1);
+
+        fld = FrmGetObjectPtr(frm, FrmGetObjectIndex(frm, Player1Name + i - 1));
+        string = FldGetTextPtr(fld);
+        if (string && *string)
+            StrCopy(gd.playerNames[i], string);
+        else if (PLAYER_TYPE(i))
+            StrPrintF(gd.playerNames[i], "CPU %d", i);
+        else
+        {
+            FrmAlert(PlayerNamesAlert);
+            return false;
+        }
+    }
+
+    if ((gd.numPlayers == 1) && (!gd.withMabs))
+    {
+        FrmAlert(InsufficientPlayersAlert);
+        return false;
+    }
+    return true;
+}
+
+
+/************************************************************************
+ *
+ * FUNCTION:    PalmwarsSetPopup / PalmwarsGetPopup
+ *
+ ************************************************************************/
+static void PalmwarsSetPopup(FormPtr frm, UInt16 trigger, UInt16 list, Int16 sel)
+{
+    void *lst = FrmGetObjectPtr(frm, FrmGetObjectIndex(frm, list));
+
+    LstSetSelection(lst, sel);
+    CtlSetLabel(FrmGetObjectPtr(frm, FrmGetObjectIndex(frm, trigger)),
+                LstGetSelectionText(lst, sel));
+}
+
+static Int16 PalmwarsGetPopup(FormPtr frm, UInt16 list)
+{
+    Int16 sel = LstGetSelection(FrmGetObjectPtr(frm, FrmGetObjectIndex(frm, list)));
+
+    return (sel < 0) ? 0 : sel;
 }
 
 
@@ -480,11 +570,30 @@ static Boolean PalmwarsGameFormHandleEvent(EventPtr event)
                 PalmwarsStartStarRequest();
                 gd.gameOn = true;
             }
+            gGameFormActive = true;
 
             handled = true;
             break;
+
+        case frmCloseEvent:
+            gGameFormActive = false;
+            break;
+
+        case nilEvent:
+            // Computer-controlled players: one move per wake-up
+            if (gGameFormActive && PalmwarsCpuToMove())
+            {
+                PalmwarsCpuStep();
+                handled = true;
+            }
+            break;
         
         case menuEvent:     
+            if (PalmwarsThemeMenu(event->data.menu.itemID, FrmGetActiveFormID()))
+            {
+                handled = true;
+                break;
+            }
             switch(event->data.menu.itemID)
             {
                 case NewGame:
@@ -501,6 +610,13 @@ static Boolean PalmwarsGameFormHandleEvent(EventPtr event)
             break;
         
         case penDownEvent:
+            // Taps are ignored while a computer player is on the move
+            if (PalmwarsCpuToMove())
+            {
+                handled = true;
+                break;
+            }
+
             tappedStar = PalmwarsReturnStarTap(event->screenX, event->screenY);
             if (tappedStar > 0)
             {
@@ -510,21 +626,7 @@ static Boolean PalmwarsGameFormHandleEvent(EventPtr event)
                 switch(gd.gameState)
                 {
                     case GAMESTATE_PLAYERINIT:
-                        if (gd.occupier[tappedStar] == (PLAYER_NONE))
-                        {
-                            PalmwarsMarkStartStar(tappedStar);
-                            gd.currentPlayer++;
-                            if (gd.currentPlayer <= gd.numPlayers)
-                            {
-                                PalmwarsStartStarRequest();
-                            }
-                            else
-                            {
-                                if (gd.withMabs) PalmwarsMabsInit();
-                                PalmwarsStartTurn();
-                                gd.gameState = GAMESTATE_TURN;
-                            }
-                        }
+                        PalmwarsPickStart(tappedStar);
                         break;
 
                     case GAMESTATE_TURN:
@@ -542,6 +644,34 @@ static Boolean PalmwarsGameFormHandleEvent(EventPtr event)
 
 /************************************************************************
  *
+ * FUNCTION:    PalmwarsPickStart
+ *
+ * DESCRIPTION: Current player (human tap or computer) takes a start star
+ *
+ ************************************************************************/
+static void PalmwarsPickStart(UInt8 star)
+{
+    if (star >= gd.numStars || gd.occupier[star] != PLAYER_NONE)
+        return;
+
+    PalmwarsMarkStartStar(star);
+    gd.currentPlayer++;
+    if (gd.currentPlayer <= gd.numPlayers)
+    {
+        PalmwarsStartStarRequest();
+    }
+    else
+    {
+        if (gd.withMabs) PalmwarsMabsInit();
+        // state first: the Palm may already win in its first turn
+        gd.gameState = GAMESTATE_TURN;
+        PalmwarsStartTurn();
+    }
+}
+
+
+/************************************************************************
+ *
  * FUNCTION:    PalmwarsSectorFormHandleEvent
  *
  * DESCRIPTION:
@@ -553,31 +683,26 @@ static Boolean PalmwarsGameFormHandleEvent(EventPtr event)
  ************************************************************************/
 static Boolean PalmwarsSectorFormHandleEvent(EventPtr event)
 {
-    FormPtr      frm = FrmGetActiveForm();
     FormType*    form;
     Boolean      handled = false;
-    Char         string[32];
+    RectangleType r;
+    WChar        chr;
 
     switch (event->eType)
     {    
         case frmOpenEvent:
             PalmwarsSetScreenMode();
-           
-            // Set up scroll bar
-            StrPrintF(string, "Sector %c", gd.currentSystem + 'A');
-            FrmCopyLabel(frm, SectorName, string);
-           
-            // Draw the form
             FrmDrawForm(FrmGetActiveForm());
-        
-            PalmwarsSetupPreviewDrawParameters();
-            PalmwarsDrawMap();
-        
-            // Mark this event as handled
+            PalmwarsDrawSectorScreen();
             handled = true;
             break;
             
         case menuEvent:     
+            if (PalmwarsThemeMenu(event->data.menu.itemID, FrmGetActiveFormID()))
+            {
+                handled = true;
+                break;
+            }
             switch(event->data.menu.itemID)
             {
                 case About:
@@ -596,35 +721,103 @@ static Boolean PalmwarsSectorFormHandleEvent(EventPtr event)
                     FrmGotoForm(PalmwarsGameForm);
                     handled = true;                                   
                     break;
-                    
-                case LeftArrowButton:
-                    if (gd.currentSystem > 0)
-                        gd.currentSystem--;
-                    else
-                        gd.currentSystem = gd.numSystems - 1;
-                    
-                    StrPrintF(string, "Sector %c", gd.currentSystem + 'A');
-                    FrmCopyLabel(frm, SectorName, string);
-                    PalmwarsDrawMap();
+                case BackButton:
+                    FrmGotoForm(PalmwarsStartForm);
                     handled = true;
                     break;
-                    
+                case LeftArrowButton:
+                    PalmwarsChangeSector(-1);
+                    handled = true;
+                    break;
                 case RightArrowButton:
-                    gd.currentSystem++;
-                    
-                    if (gd.currentSystem == gd.numSystems)
-                        gd.currentSystem = 0;
-                    
-                    StrPrintF(string, "Sector %c", gd.currentSystem + 'A');
-                    FrmCopyLabel(frm, SectorName, string);
-                    PalmwarsDrawMap();                
+                    PalmwarsChangeSector(1);
                     handled = true;                  
                     break;
+            }
+            break;
+
+        case penDownEvent:
+            // Tap a neighbour thumbnail to move to it
+            RctSetRectangle(&r, THUMB_PREV_X, THUMB_Y, THUMB_W, THUMB_H);
+            if (RctPtInRectangle(event->screenX, event->screenY, &r))
+            {
+                PalmwarsChangeSector(-1);
+                handled = true;
+            }
+            RctSetRectangle(&r, THUMB_NEXT_X, THUMB_Y, THUMB_W, THUMB_H);
+            if (RctPtInRectangle(event->screenX, event->screenY, &r))
+            {
+                PalmwarsChangeSector(1);
+                handled = true;
+            }
+            break;
+
+        case keyDownEvent:
+            // Scroll buttons, Treo/Tungsten 5-way left/right
+            chr = event->data.keyDown.chr;
+            if (chr == 0x000B || chr == 0x001C || chr == 0x0134)        // page up, left
+            {
+                PalmwarsChangeSector(-1);
+                handled = true;
+            }
+            else if (chr == 0x000C || chr == 0x001D || chr == 0x0135)   // page down, right
+            {
+                PalmwarsChangeSector(1);
+                handled = true;
             }
             break;
     }
         
     return(handled);
+}
+
+
+/************************************************************************
+ *
+ * FUNCTION:    PalmwarsChangeSector / PalmwarsDrawSectorScreen
+ *
+ * DESCRIPTION: Sector chooser: big preview of the current sector, its
+ *              name, "n/total" and thumbnails of the previous and next.
+ *
+ ************************************************************************/
+static void PalmwarsChangeSector(Int16 delta)
+{
+    Int16 n = gd.numSystems;
+
+    gd.currentSystem = (UInt8)((gd.currentSystem + n + delta) % n);
+    PalmwarsDrawSectorScreen();
+}
+
+static void PalmwarsDrawSectorScreen(void)
+{
+    UInt8            cur  = gd.currentSystem;
+    UInt8            prev = cur ? cur - 1 : gd.numSystems - 1;
+    UInt8            next = (cur + 1) % gd.numSystems;
+    IndexedColorType fg = UIColorGetTableEntryIndex(UIObjectForeground);
+    IndexedColorType bg = UIColorGetTableEntryIndex(UIFormFill);
+    RectangleType    r;
+    char             string[40];
+
+    PalmwarsSetupThumbDrawParameters(THUMB_PREV_X);
+    PalmwarsDrawMapSystem(prev);
+    PalmwarsSetupThumbDrawParameters(THUMB_NEXT_X);
+    PalmwarsDrawMapSystem(next);
+    PalmwarsSetupPreviewDrawParameters();
+    PalmwarsDrawMapSystem(cur);              // last: leaves 'cur' loaded
+
+    RctSetRectangle(&r, 0, 86, 160, 26);
+    WinEraseRectangle(&r, 0);
+    RctSetRectangle(&r, 60, THUMB_Y, 40, THUMB_H + 2);
+    WinEraseRectangle(&r, 0);
+
+    StrPrintF(string, "Sector %c", 'A' + cur);
+    PalmwarsCentreText(string, 87, fg, bg, boldFont);
+    PalmwarsCentreText((char *)(cur < sizeof(sectorNames) / sizeof(sectorNames[0]) ?
+                                sectorNames[cur] : ""), 99, fg, bg, stdFont);
+    StrPrintF(string, "%d/%d", cur + 1, gd.numSystems);
+    PalmwarsCentreText(string, THUMB_Y + 1, fg, bg, boldFont);
+    StrPrintF(string, "%d stars", gd.numStars);
+    PalmwarsCentreText(string, THUMB_Y + 13, fg, bg, stdFont);
 }
 
 
@@ -659,22 +852,21 @@ static void SystemListDraw(UInt16 itemNum, RectangleType *bounds, Char **itemsTe
  ************************************************************************/
 void PalmwarsSetStartFormUsable(FormPtr frm)
 {
-    int i;
+    UInt16 i;
+    UInt16 obj[3];
+    UInt16 k;
 
-    // Set fields usable
-	for (i=1; i<=MAX_PLAYERS; i++)
-	{
-        if (i <= gd.numPlayers)
+    for (i=1; i<=MAX_PLAYERS; i++)
+    {
+        obj[0] = Player1Name + i - 1;
+        obj[1] = Player1Label + i - 1;
+        obj[2] = Player1Type + i - 1;
+        for (k = 0; k < 3; k++)
         {
-		    FrmShowObject(frm, FrmGetObjectIndex(frm, Player1Name + i - 1));
-		    FrmShowObject(frm, FrmGetObjectIndex(frm, Player1Label + i - 1));
-		}
-		else
-		{
-		    FrmHideObject(frm, FrmGetObjectIndex(frm, Player1Name + i - 1));
-		    FrmHideObject(frm, FrmGetObjectIndex(frm, Player1Label + i - 1));
-		}		    
-	} 
+            if (i <= gd.numPlayers) FrmShowObject(frm, FrmGetObjectIndex(frm, obj[k]));
+            else                    FrmHideObject(frm, FrmGetObjectIndex(frm, obj[k]));
+        }
+    }
 }
 
 
@@ -812,33 +1004,46 @@ void PalmwarsNewGameInitialise(void)
  ************************************************************************/
 void PalmwarsInitialiseBlackAndWhite(void)
 {
-    // First, the player colours, noting that...
-    //     0 = Mabs
-    //     5 = Empty star
+    // Greyscale (16 or 4 shades), mapped with WinRGBToIndex in the current
+    // screen mode. Grey LCDs show mid greys darker than nominal, so player 1
+    // (the usual human vs the Palm) is hollow on light and light grey on
+    // dark. With four shades the sides are told apart by fill AND ring.
+    //     index 0 = Palm, 1-4 = players, 5 = empty star
+    //                           Palm   P1   P2   P3   P4  empty
+    static const UInt8 lFill[6] = {  0, 255,  85, 170, 170, 255 };
+    static const UInt8 lText[6] = {255,   0, 255,   0,   0,   0 };
+    static const UInt8 lRing[6] = {  0,   0,   0,   0,   0, 170 };
+    static const UInt8 lRingW[6]= {  1,   1,   1,   1,   2,   1 };
+    static const UInt8 dFill[6] = {  0, 255, 170, 170,  85,  85 };
+    static const UInt8 dText[6] = {255,   0,   0,   0, 255,   0 };
+    static const UInt8 dRing[6] = {255, 255, 255, 255, 255, 255 };
+    static const UInt8 dRingW[6]= {  2,   1,   1,   2,   2,   1 };
+    Boolean      dark = (PalmwarsTheme() == THEME_DARK);
+    const UInt8 *fill = dark ? dFill : lFill;
+    const UInt8 *text = dark ? dText : lText;
+    const UInt8 *ring = dark ? dRing : lRing;
+    const UInt8 *rw   = dark ? dRingW : lRingW;
+    UInt8        ink  = dark ? 255 : 0;
+    UInt8        back = dark ? 0 : 255;
+    UInt8        i;
 
-    playerColoursB[0] = 12;
-    playerColoursF[0] = 0;
-    playerColoursB[1] = 2;
-    playerColoursF[1] = 15;
-    playerColoursB[2] = 7;
-    playerColoursF[2] = 15;
-    playerColoursB[3] = 4;
-    playerColoursF[3] = 0;
-    playerColoursB[4] = 10;
-    playerColoursF[4] = 0;
-    playerColoursB[5] = 0;
-    playerColoursF[5] = 0;
+    for (i = 0; i < MAX_PLAYERS + 2; i++)
+    {
+        playerColoursB[i] = MakeColourIndex(fill[i], fill[i], fill[i]);
+        playerColoursF[i] = MakeColourIndex(text[i], text[i], text[i]);
+        playerRing[i]     = MakeColourIndex(ring[i], ring[i], ring[i]);
+        playerRingW[i]    = rw[i];
+    }
 
-    // Now other colours
-
-    backgroundColour = 15;
-    littleStarColour = 0;
-    littleStarColourB = 3;
-    starOutlineColour = 0;
-    joiningLinesColour = 0;
-    starTextColour = 0;
-    starSelectedColour = 0;
-    bottomTextColour = 0;
+    backgroundColour   = MakeColourIndex(back, back, back);
+    littleStarColour   = dark ? MakeColourIndex(255, 255, 255) : MakeColourIndex(85, 85, 85);
+    littleStarColourB  = MakeColourIndex(170, 170, 170);
+    starOutlineColour  = MakeColourIndex(ink, ink, ink);
+    joiningLinesColour = dark ? MakeColourIndex(255, 255, 255)   // like the star rings
+                              : MakeColourIndex(170, 170, 170);
+    starTextColour     = MakeColourIndex(ink, ink, ink);
+    starSelectedColour = MakeColourIndex(ink, ink, ink);
+    bottomTextColour   = MakeColourIndex(ink, ink, ink);
     bottomBackgroundColour = backgroundColour;
 }
 
@@ -856,33 +1061,53 @@ void PalmwarsInitialiseBlackAndWhite(void)
  ************************************************************************/
 void PalmwarsInitialiseColour(void)
 {
-    // First, the player colours, noting that...
-    //     0 = Mabs
-    //     5 = Empty star
+    // Colour screens. Dark = the original Palmwars look.
+    //     0 = Palm, 1-4 = players, 5 = empty star
+    Boolean dark = (PalmwarsTheme() == THEME_DARK);
+    UInt8   i;
 
-    playerColoursB[0] = MakeColourIndex(255, 0, 255); //200, 0, 100);
-    playerColoursF[0] = MakeColourIndex(0, 0, 0);
+    playerColoursB[0] = MakeColourIndex(255, 0, 255);
     playerColoursB[1] = MakeColourIndex(255, 0, 0);
-    playerColoursF[1] = MakeColourIndex(0, 0, 0);
     playerColoursB[2] = MakeColourIndex(0, 255, 0);
-    playerColoursF[2] = MakeColourIndex(0, 0, 0);
     playerColoursB[3] = MakeColourIndex(255, 255, 0);
-    playerColoursF[3] = MakeColourIndex(0, 0, 0);
     playerColoursB[4] = MakeColourIndex(0, 255, 255);
-    playerColoursF[4] = MakeColourIndex(0, 0, 0);
-    playerColoursB[5] = MakeColourIndex(180, 180, 180);
-    playerColoursF[5] = MakeColourIndex(0, 0, 0);
+    if (!dark)
+    {
+        // pure green/yellow/cyan vanish on white: use deeper shades
+        playerColoursB[2] = MakeColourIndex(0, 170, 0);
+        playerColoursB[3] = MakeColourIndex(230, 170, 0);
+        playerColoursB[4] = MakeColourIndex(0, 150, 220);
+    }
+    playerColoursB[5] = dark ? MakeColourIndex(180, 180, 180) : MakeColourIndex(225, 225, 225);
 
-    // Now other colours
+    for (i = 0; i < MAX_PLAYERS + 2; i++)
+    {
+        playerColoursF[i] = MakeColourIndex(0, 0, 0);
+        playerRing[i]     = dark ? playerColoursB[i] : MakeColourIndex(60, 60, 60);
+        playerRingW[i]    = 1;
+    }
 
-    littleStarColour = MakeColourIndex(255, 255, 255);
-    littleStarColourB = MakeColourIndex(128, 128, 128);
-    backgroundColour = MakeColourIndex(0, 0, 0);
-    starOutlineColour = MakeColourIndex(180, 180, 180);
-    joiningLinesColour = MakeColourIndex(200, 200, 200);
+    if (dark)
+    {
+        littleStarColour   = MakeColourIndex(255, 255, 255);
+        littleStarColourB  = MakeColourIndex(128, 128, 128);
+        backgroundColour   = MakeColourIndex(0, 0, 0);
+        starOutlineColour  = MakeColourIndex(180, 180, 180);
+        joiningLinesColour = MakeColourIndex(200, 200, 200);
+        starSelectedColour = MakeColourIndex(255, 255, 255);
+        bottomTextColour   = MakeColourIndex(255, 255, 255);
+    }
+    else
+    {
+        littleStarColour   = MakeColourIndex(120, 120, 160);
+        littleStarColourB  = MakeColourIndex(210, 210, 230);
+        backgroundColour   = MakeColourIndex(255, 255, 255);
+        starOutlineColour  = MakeColourIndex(60, 60, 60);
+        joiningLinesColour = MakeColourIndex(120, 120, 120);
+        starSelectedColour = MakeColourIndex(0, 0, 0);
+        bottomTextColour   = MakeColourIndex(0, 0, 0);
+    }
     starTextColour = MakeColourIndex(0, 0, 0);
-    starSelectedColour = MakeColourIndex(255, 255, 255);
-    bottomTextColour = MakeColourIndex(255, 255, 255);
     bottomBackgroundColour = backgroundColour;
 }
 
@@ -910,22 +1135,29 @@ void PalmwarsSetScreenMode(void)
     // Get support colour depths
     WinScreenMode(winScreenModeGetSupportedDepths, NULL, NULL, &gSupportedDepths, NULL);
     
-    // Set palette based on best colour depth
+    // Choose the depth first: WinRGBToIndex must map into the final palette
     if (gSupportedDepths & 0x80) // 8bpp colour
     {
         useColour = true;
         depth = 8;
-        PalmwarsInitialiseColour();
         WinScreenMode(winScreenModeSet, NULL, NULL, &depth, NULL);
+        PalmwarsInitialiseColour();
     }
-    else if (gSupportedDepths & 0x08) // 4bpp greyscale
+    else if (gSupportedDepths & 0x08) // 4bpp greyscale (16 shades)
     {
         useColour = false;
         depth = 4;
-        PalmwarsInitialiseBlackAndWhite();
         WinScreenMode(winScreenModeSet, NULL, NULL, &depth, NULL);
+        PalmwarsInitialiseBlackAndWhite();
     }
-    else // Unplayable in lower than 4 bpp
+    else if (gSupportedDepths & 0x02) // 2bpp greyscale (4 shades)
+    {
+        useColour = false;
+        depth = 2;
+        WinScreenMode(winScreenModeSet, NULL, NULL, &depth, NULL);
+        PalmwarsInitialiseBlackAndWhite();
+    }
+    else
     {
         useColour = false;
         PalmwarsInitialiseBlackAndWhite();
@@ -1063,58 +1295,58 @@ void PalmwarsCentreText(char *string, UInt8 y,
  * RETURNED:
  *
  ************************************************************************/
+static void PalmwarsDisc(Int16 x, Int16 y, Int16 d, IndexedColorType colour)
+{
+    RectangleType rect;
+
+    if (d < 1) return;
+    WinSetForeColor(colour);
+    rect.topLeft.x = x - (d/2);
+    rect.topLeft.y = y - (d/2);
+    rect.extent.x = d;
+    rect.extent.y = d;
+    WinDrawRectangle(&rect, d/2);
+}
+
 void PalmwarsDrawStar(UInt8 star)
 {
     IndexedColorType oldColour;
-    RectangleType    rect;
-    short            innerRadius = md.starRadius - 0;
-    UInt8            x = md.mapXOff + (sx[star] * md.mapXMult);
-    UInt8            y = md.mapYOff + (sy[star] * md.mapYMult);
+    Int16            d = md.starRadius;         // diameter in pixels
+    Int16            x = md.mapXOff + (sx[star] * md.mapXMult);
+    Int16            y = md.mapYOff + (sy[star] * md.mapYMult);
+    UInt8            o = gd.occupier[star];
     char             string[8];
 
 #ifdef DEBUG
     printf("%c. %d (%d)\n", star+64, gd.occupier[star], gd.armies[star]);
 #else
-
-    // If star selected, draw an outer line
-    if (gd.selectedStar == star)
-    {
-        // Select pen, remembering current one
-        oldColour = WinSetForeColor(starSelectedColour);
-
-        // Draw outer circle
-        rect.topLeft.x = x - (innerRadius/2);
-        rect.topLeft.y = y - (innerRadius/2);
-        rect.extent.x = innerRadius;
-        rect.extent.y = innerRadius;
-        WinDrawRectangle(&rect, innerRadius/2);
-
-        innerRadius -= 2;
-
-        // Set pen back to what it was before we started
-        WinSetForeColor(oldColour);
-    }
-
-    // Select pen, remembering current one
+    if (o > MAX_PLAYERS + 1) o = PLAYER_NONE;
     oldColour = WinSetForeColor(starOutlineColour);
 
-    // Set star colour according to occupier
-    WinSetForeColor(playerColoursB[gd.occupier[star]]);
+    if (d < 8)
+    {
+        // thumbnails: a dot; empty stars on a same-colour background use the ring colour
+        PalmwarsDisc(x, y, d, (playerColoursB[o] == backgroundColour) ? playerRing[o] : playerColoursB[o]);
+    }
+    else
+    {
+        // Selected: outer ring, background gap, then the (smaller) star
+        if (gd.selectedStar == star)
+        {
+            PalmwarsDisc(x, y, d, starSelectedColour);
+            PalmwarsDisc(x, y, d - 2, backgroundColour);
+            d -= 4;
+        }
+        PalmwarsDisc(x, y, d, playerRing[o]);
+        PalmwarsDisc(x, y, d - 2 * playerRingW[o], playerColoursB[o]);
+    }
 
-    // Draw inner circle
-    rect.topLeft.x = x - (innerRadius/2);
-    rect.topLeft.y = y - (innerRadius/2);
-    rect.extent.x = innerRadius;
-    rect.extent.y = innerRadius;
-    WinDrawRectangle(&rect, innerRadius/2);
-
-    // Set pen back to what it was before we started
     WinSetForeColor(oldColour);
 
     // If the star has armies in it, label it
     if (gd.armies[star] > 0)
     {
-        oldColour = WinSetTextColor(playerColoursF[gd.occupier[star]]);
+        oldColour = WinSetTextColor(playerColoursF[o]);
         StrPrintF(string, "%d", gd.armies[star]);
         PalmwarsWriteInStar(star, string);
         WinSetTextColor(oldColour);
@@ -1169,6 +1401,11 @@ void PalmwarsWriteInStar(UInt8 star, char* string)
  ************************************************************************/
 void PalmwarsDrawMap(void)
 {
+    PalmwarsDrawMapSystem(gd.currentSystem);
+}
+
+void PalmwarsDrawMapSystem(UInt8 system)
+{
     PWMAPHEADER      *mapHeader;
     PWSYSTEMDATA     *mapData;
     MemHandle         resourceHandle;
@@ -1186,7 +1423,7 @@ void PalmwarsDrawMap(void)
 
     // Locate specified map
     mapData = (PWSYSTEMDATA*)( (char*)mapHeader + sizeof(PWMAPHEADER) );
-    for (i=0; i<gd.currentSystem; i++)
+    for (i=0; i<system; i++)
     {
         mapData = (PWSYSTEMDATA*) ( (char*)mapData +
                                     sizeof(PWSYSTEMDATA) +
@@ -1205,6 +1442,22 @@ void PalmwarsDrawMap(void)
     // Release data
     MemHandleUnlock(resourceHandle);
     DmReleaseResource(resourceHandle);
+
+    // Centre the sector: the grid is 1..37 x 1..18 but not every map
+    // uses all of it (e.g. sector C starts at x = 2)
+    {
+        UInt8 minX = 255, maxX = 0, minY = 255, maxY = 0;
+
+        for (i=0; i<gd.numStars; i++)
+        {
+            if (sx[i] < minX) minX = sx[i];
+            if (sx[i] > maxX) maxX = sx[i];
+            if (sy[i] < minY) minY = sy[i];
+            if (sy[i] > maxY) maxY = sy[i];
+        }
+        md.mapXOff = md.mapXBase + ((38 - (Int16)minX - (Int16)maxX) * md.mapXMult) / 2;
+        md.mapYOff = md.mapYBase + ((19 - (Int16)minY - (Int16)maxY) * md.mapYMult) / 2;
+    }
 
     // Select black pen, remembering current one
     oldColour = WinSetForeColor(backgroundColour);    
@@ -1274,7 +1527,10 @@ void PalmwarsStartStarRequest(void)
                        playerColoursB[gd.currentPlayer],
                        stdFont);    
     
-    StrPrintF(string, "which start star do you want?");
+    if (PalmwarsCpuLevel(gd.currentPlayer))
+        StrPrintF(string, "(computer) is choosing a star");
+    else
+        StrPrintF(string, "which start star do you want?");
     PalmwarsCentreText(string,
                        md.textYOff + 12,
                        bottomTextColour,
@@ -1336,7 +1592,7 @@ void PalmwarsMarkStartStar(UInt8 star)
     char string[4];
 
     gd.occupier[star] = gd.currentPlayer;
-    gd.armies[star] = 5;
+    gd.armies[star] = PalmwarsStartArmies();
 
     StrPrintF(string, "%d", gd.armies[star]);
     PalmwarsDrawStar(star);
@@ -1356,8 +1612,18 @@ void PalmwarsMarkStartStar(UInt8 star)
  ************************************************************************/
 void PalmwarsMabsInit(void)
 {
-    UInt8 mabsStar;
+    UInt8   mabsStar;
+    AiState st;
+    UInt8   level = PalmwarsPalmLevel();
 
+    if (level >= 2)
+    {
+        MemMove(st.occ, gd.occupier, AI_MAXS);
+        MemMove(st.arm, gd.armies, AI_MAXS);
+        AiSetMap(gd.numStars, &cs[0][0], MAX_LINKS + 1);
+        mabsStar = (UInt8)AiChooseStart(&st, PLAYER_MABS, level);
+    }
+    else
     do
     {
         mabsStar = RandomNum(gd.numStars);
@@ -1399,6 +1665,14 @@ void PalmwarsStartTurn(void)
     gd.currentPlayer = 0;
     gd.playerMove = 1;
     gd.subMove = 1;
+    if (gd.gameState == GAMESTATE_FINISHED) return;   // Palm won: keep the game over text
+
+    // A player knocked out by the Palm just now must not get the turn
+    if (gd.starsOccupied[gd.turnOrder[gd.currentPlayer]] == 0)
+    {
+        PalmwarsNextStage();
+        if (gd.gameState == GAMESTATE_FINISHED) return;
+    }
 
     PalmwarsTurnPrompt();
 }
@@ -1442,7 +1716,9 @@ void PalmwarsTurnPrompt(void)
                        playerColoursB[gd.turnOrder[gd.currentPlayer]],
                        stdFont);
 
-    if (gd.subMove == 1)
+    if (PalmwarsCpuLevel(gd.turnOrder[gd.currentPlayer]))
+        StrPrintF(string, "Computer move %d/2...", gd.playerMove);
+    else if (gd.subMove == 1)
         StrPrintF(string, "Select star to move from...");
     else
         StrPrintF(string, "Select star to move to...");
@@ -1606,6 +1882,7 @@ void PalmwarsNextStage(void)
             {
                 gd.turn++;
                 PalmwarsStartTurn();
+                if (gd.gameState == GAMESTATE_FINISHED) return;
             }
         }
     }
@@ -1664,14 +1941,207 @@ void PalmwarsMabsTurn(void)
     StrPrintF(string, "Turn %d  ", gd.turn);
     PalmwarsWriteStatusText(string, 4, md.textYOff);
 
-    StrPrintF(string, "Palm turn");
+    StrPrintF(string, "Palm turn (level %d)", PalmwarsPalmLevel());
     PalmwarsWriteStatusText(string, 4, md.textYOff + 12);
 
     if (gd.turn > 2) PalmwarsReinforce(PLAYER_MABS);
-    PalmwarsMabAttack();
-    PalmwarsMabAttack();
+
+    if (gd.withMabs && PalmwarsPalmLevel() >= 2)
+    {
+        PalmwarsAiTurn(PalmwarsPalmLevel());
+        return;
+    }
+
+    PalmwarsMabAttack(PLAYER_MABS);
+    PalmwarsMabAttack(PLAYER_MABS);
     PalmwarsCheckForWinner();
 }
+
+
+/************************************************************************
+ *
+ * FUNCTION:    PalmwarsAiTurn
+ *
+ * DESCRIPTION: Two moves by the level 2-5 computer opponent. Moves are
+ *              executed with the same code as a human move.
+ *
+ ************************************************************************/
+void PalmwarsAiTurn(UInt8 level)
+{
+    AiState st;
+    AiMove  mv;
+    UInt8   k;
+    UInt8   i;
+    char    string[40];
+
+    if (gd.turn > 2)
+    {
+        PalmwarsWriteStatusText("Palm reinforces", 4, md.textYOff + 24);
+        SysTaskDelay(SysTicksPerSecond() / 3);
+    }
+
+    for (k = 1; k <= 2; k++)
+    {
+        // Palm is out of the game?
+        for (i = 0; i < gd.numStars; i++)
+            if (gd.occupier[i] == PLAYER_MABS) break;
+        if (i == gd.numStars) break;
+
+        PalmwarsClearTextArea();
+        StrPrintF(string, "Turn %d  ", gd.turn);
+        PalmwarsWriteStatusText(string, 4, md.textYOff);
+        StrPrintF(string, "Palm turn (level %d)", level);
+        PalmwarsWriteStatusText(string, 4, md.textYOff + 12);
+        StrPrintF(string, "Palm move %d/2%s", k, level >= 4 ? ": thinking..." : "");
+        PalmwarsWriteStatusText(string, 4, md.textYOff + 24);
+
+        MemMove(st.occ, gd.occupier, AI_MAXS);
+        MemMove(st.arm, gd.armies, AI_MAXS);
+        AiSetMap(gd.numStars, &cs[0][0], MAX_LINKS + 1);
+        AiChooseMove(&st, PLAYER_MABS, level, 3 - k, &mv);
+
+        PalmwarsClearTextArea();
+        StrPrintF(string, "Turn %d  ", gd.turn);
+        PalmwarsWriteStatusText(string, 4, md.textYOff);
+        StrPrintF(string, "Palm turn (level %d)", level);
+        PalmwarsWriteStatusText(string, 4, md.textYOff + 12);
+        if (mv.n == 0)
+            StrPrintF(string, "Palm move %d/2: holds", k);
+        else
+            StrPrintF(string, "Palm move %d/2: sends %d", k, mv.n);
+        PalmwarsWriteStatusText(string, 4, md.textYOff + 24);
+
+        PalmwarsExecuteAiMove(PLAYER_MABS, &mv);
+
+        PalmwarsCheckForWinner();
+        if (gd.gameState == GAMESTATE_FINISHED) return;
+    }
+
+    PalmwarsCheckForWinner();
+}
+
+
+/************************************************************************
+ *
+ * FUNCTION:    PalmwarsExecuteAiMove
+ *
+ * DESCRIPTION: Carry out a computer move with the same rules as a
+ *              human move (from the "How many armies?" dialog).
+ *
+ ************************************************************************/
+static void PalmwarsExecuteAiMove(UInt8 player, AiMove *mv)
+{
+    if (mv->n == 0 || mv->f >= gd.numStars || mv->t >= gd.numStars ||
+        gd.occupier[mv->f] != player || mv->n > gd.armies[mv->f] ||
+        !StrChr(cs[mv->f], (char)(mv->t + 'A')))
+    {
+        SysTaskDelay(SysTicksPerSecond() / 4);
+        return;
+    }
+
+    // Show where the move comes from
+    gd.selectedStar = mv->f;
+    PalmwarsDrawStar(mv->f);
+    SysTaskDelay(SysTicksPerSecond() / 3);
+    gd.selectedStar = 255;
+
+    if ((gd.occupier[mv->t] != PLAYER_NONE) && (gd.occupier[mv->t] != player))
+    {
+        PalmwarsCombat(mv->f, mv->t, mv->n);
+    }
+    else
+    {
+        gd.occupier[mv->t] = player;
+        gd.armies[mv->t] += mv->n;
+        gd.armies[mv->f] -= mv->n;
+        if (gd.armies[mv->f] == 0) gd.occupier[mv->f] = PLAYER_NONE;
+        if (gd.armies[mv->t] > 9) gd.armies[mv->t] = 9;
+    }
+    PalmwarsDrawStar(mv->f);
+    PalmwarsDrawStar(mv->t);
+}
+
+
+/************************************************************************
+ *
+ * FUNCTION:    PalmwarsCpuLevel / PalmwarsCpuToMove / PalmwarsCpuStep
+ *
+ * DESCRIPTION: Players 1-4 may be computer controlled (level 1-5).
+ *              PalmwarsCpuStep makes one move per nilEvent, driving the
+ *              same state machine as the human taps.
+ *
+ ************************************************************************/
+static UInt8 PalmwarsCpuLevel(UInt8 player)
+{
+    if (player < 1 || player > MAX_PLAYERS) return 0;
+    return (PLAYER_TYPE(player) <= AI_MAXLEVEL) ? PLAYER_TYPE(player) : 0;
+}
+
+static Boolean PalmwarsCpuToMove(void)
+{
+    if (!gd.gameOn) return false;
+    if (gd.gameState == GAMESTATE_PLAYERINIT)
+        return gd.currentPlayer >= 1 && gd.currentPlayer <= gd.numPlayers &&
+               PalmwarsCpuLevel(gd.currentPlayer) != 0;
+    if (gd.gameState == GAMESTATE_TURN)
+        return gd.subMove == 1 && PalmwarsCpuLevel(gd.turnOrder[gd.currentPlayer]) != 0;
+    return false;
+}
+
+static void PalmwarsCpuStep(void)
+{
+    AiState st;
+    AiMove  mv;
+    UInt8   player;
+    UInt8   level;
+
+    MemMove(st.occ, gd.occupier, AI_MAXS);
+    MemMove(st.arm, gd.armies, AI_MAXS);
+    AiSetMap(gd.numStars, &cs[0][0], MAX_LINKS + 1);
+
+    if (gd.gameState == GAMESTATE_PLAYERINIT)
+    {
+        level = PalmwarsCpuLevel(gd.currentPlayer);
+        PalmwarsPickStart((UInt8)AiChooseStart(&st, gd.currentPlayer, level < 3 ? 3 : level));
+        return;
+    }
+
+    player = gd.turnOrder[gd.currentPlayer];
+    level  = PalmwarsCpuLevel(player);
+
+    if (level == 1)
+    {
+        PalmwarsMabAttack(player);              // the original logic
+    }
+    else
+    {
+        AiChooseMove(&st, player, level, 3 - gd.playerMove, &mv);
+        PalmwarsExecuteAiMove(player, &mv);
+    }
+
+    // Same bookkeeping as the second tap of a human move
+    gd.subMove = 2;
+    PalmwarsNextStage();
+    if (gd.gameState == GAMESTATE_FINISHED) return;
+    if ((gd.subMove == 1) && (gd.playerMove == 1) && (gd.turn > 1))
+        PalmwarsReinforce(gd.turnOrder[gd.currentPlayer]);
+    PalmwarsTurnPrompt();
+}
+
+
+/************************************************************************
+ *
+ * FUNCTION:    PalmwarsPalmLevel
+ *
+ ************************************************************************/
+UInt8 PalmwarsPalmLevel(void)
+{
+    UInt8 level = PALM_LEVEL;
+
+    if (level < 1 || level > AI_MAXLEVEL) level = 1;
+    return level;
+}
+
 
 
 /************************************************************************
@@ -1685,7 +2155,7 @@ void PalmwarsMabsTurn(void)
  * RETURNED:
  *
  ************************************************************************/
-void PalmwarsMabAttack(void)
+void PalmwarsMabAttack(UInt8 me)
 {
     UInt8 m;
     UInt8 n;
@@ -1705,7 +2175,7 @@ void PalmwarsMabAttack(void)
     // Analyse all systems
     for (m=0; m<gd.numStars; m++)
     {
-        if (gd.occupier[m] == PLAYER_MABS)
+        if (gd.occupier[m] == me)
         {
             // Analyse all targets from system
             for (n=0; n<StrLen(cs[m]); n++)
@@ -1714,20 +2184,20 @@ void PalmwarsMabAttack(void)
                 dif = gd.armies[m] - gd.armies[target] + 75;
                 ds = 75 - gd.armies[target];
                 frn = 65;
-                if (gd.occupier[target] != PLAYER_MABS)
+                if (gd.occupier[target] != me)
                 {
                     // Determine strength of Mabs systems next to target
                     for (o=0; o<StrLen(cs[target]); o++)
                     {
                         g = cs[target][o] - 'A';
-                        if (gd.occupier[g] == PLAYER_MABS) frn = frn + gd.armies[g];
+                        if (gd.occupier[g] == me) frn = frn + gd.armies[g];
                     }
                     // Determine strength of unfriendly systems next to m
                     en = 75;
                     for (o=0; o<StrLen(cs[m]); o++)
                     {
                         g = cs[m][o] - 'A';
-                        if (gd.occupier[g] == PLAYER_MABS) en = en - gd.armies[g];
+                        if (gd.occupier[g] == me) en = en - gd.armies[g];
                     }
 
                     StrPrintF(ast1, "%c%c%c%cXX%c%c", dif, ds, frn, en, m+65, target+65);
@@ -1742,7 +2212,7 @@ void PalmwarsMabAttack(void)
     {
         m = ast0[6] - 'A';
         target = ast0[7] - 'A';
-        PalmwarsMabCombat(m, target);
+        PalmwarsMabCombat(m, target, me);
     }
 }
 
@@ -1758,22 +2228,25 @@ void PalmwarsMabAttack(void)
  * RETURNED:
  *
  ************************************************************************/
-void PalmwarsMabCombat(int f, int t)
+void PalmwarsMabCombat(int f, int t, UInt8 me)
 {
     UInt8 as;
     char  string[256];
 
-    StrPrintF(string, "From %d to %d", f, t);
-    PalmwarsWriteStatusText(string, 4, md.textYOff + 24);
+    if (me == PLAYER_MABS)
+    {
+        StrPrintF(string, "From %d to %d", f, t);
+        PalmwarsWriteStatusText(string, 4, md.textYOff + 24);
+    }
 
     // Calculate Mab attack strength
-    if ((gd.occupier[t] == PLAYER_MABS) || (gd.occupier[t] == PLAYER_NONE))
+    if ((gd.occupier[t] == me) || (gd.occupier[t] == PLAYER_NONE))
     {
         as = (gd.armies[f] - gd.armies[t]) / 2;
         //if ((as == 0) && (gd.armies[f] > 1)) as = 1;
         gd.armies[f] -= as;
         gd.armies[t] += as;
-        if (gd.armies[t] > 0) gd.occupier[t] = PLAYER_MABS;
+        if (gd.armies[t] > 0) gd.occupier[t] = me;
     }
     else
     {
@@ -2147,6 +2620,8 @@ void PalmwarsSetupGameDrawParameters(void)
     md.starYSize = md.textYOff - 2;
     md.starRadius = 13;
     md.numStars = 40;
+    md.mapXBase = md.mapXOff;
+    md.mapYBase = md.mapYOff;
 }
 
 
@@ -2163,17 +2638,69 @@ void PalmwarsSetupGameDrawParameters(void)
  ************************************************************************/
 void PalmwarsSetupPreviewDrawParameters(void)
 {
-    md.mapXMult = 2;
-    md.mapYMult = 2;
-    md.mapXSize = 88;
-    md.mapYSize = 46;
-    md.mapXOff = 40;
-    md.mapYOff = 68; //84;
-    md.backXOff = md.mapXOff - 6;
-    md.backYOff = md.mapYOff - 4;
-    md.textYOff = 60;
-    md.starXSize = md.mapXSize - 8;
-    md.starYSize = md.mapYSize - 8;
-    md.starRadius = 6;
-    md.numStars = 20;
+    // big preview on the sector screen: 124 x 68, scale 3
+    md.mapXMult = 3;
+    md.mapYMult = 3;
+    md.mapXSize = 124;
+    md.mapYSize = 68;
+    md.backXOff = 18;
+    md.backYOff = 17;
+    md.mapXOff = 23;
+    md.mapYOff = 22;
+    md.textYOff = 86;
+    md.starXSize = md.mapXSize - 10;
+    md.starYSize = md.mapYSize - 10;
+    md.starRadius = 8;
+    md.numStars = 24;
+    md.mapXBase = md.mapXOff;
+    md.mapYBase = md.mapYOff;
+}
+
+
+/************************************************************************
+ *
+ * FUNCTION:    PalmwarsSetupThumbDrawParameters
+ *
+ * DESCRIPTION: Small previous/next sector thumbnail, scale 1
+ *
+ ************************************************************************/
+void PalmwarsSetupThumbDrawParameters(int x0)
+{
+    md.mapXMult = 1;
+    md.mapYMult = 1;
+    md.mapXSize = THUMB_W;
+    md.mapYSize = THUMB_H;
+    md.backXOff = x0;
+    md.backYOff = THUMB_Y;
+    md.mapXOff = x0 + 3;
+    md.mapYOff = THUMB_Y + 2;
+    md.textYOff = THUMB_Y;
+    md.starXSize = THUMB_W - 6;
+    md.starYSize = THUMB_H - 4;
+    md.starRadius = 3;
+    md.numStars = 4;
+    md.mapXBase = md.mapXOff;
+    md.mapYBase = md.mapYOff;
+}
+
+
+/************************************************************************
+ *
+ * FUNCTION:    PalmwarsThemeMenu
+ *
+ * DESCRIPTION: Options > Dark theme / Light theme. Re-opens map screens
+ *              so they redraw with the new palette.
+ *
+ ************************************************************************/
+static Boolean PalmwarsThemeMenu(UInt16 itemID, UInt16 formID)
+{
+    if (itemID != DarkTheme && itemID != LightTheme) return false;
+
+    THEME = (itemID == DarkTheme) ? THEME_DARK : THEME_LIGHT;
+    if (useColour) PalmwarsInitialiseColour();
+    else           PalmwarsInitialiseBlackAndWhite();
+
+    if (formID == PalmwarsGameForm || formID == PalmwarsSectorForm)
+        FrmGotoForm(formID);
+    return true;
 }
