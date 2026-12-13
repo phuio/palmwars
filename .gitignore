@@ -1,0 +1,9 @@
+build/
+dist/
+tools/pilrc-3.2-fixed
+test/selfplay
+test/flowtest
+test/render
+*.ppm
+.DS_Store
+__pycache__/

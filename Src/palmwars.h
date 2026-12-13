@@ -22,7 +22,7 @@
 #define GAMESTATE_TURN       2
 #define GAMESTATE_FINISHED   3
 
-#define RML_CREATOR_ID        0x524D4C31 /* "RML1" */
+#define RML_CREATOR_ID        0x524D4C32 /* "RML2" - Palmwars2, own prefs */
 #define FEATURE_PALMWARSSTATE 0x2424
 
 
@@ -67,4 +67,6 @@ typedef struct
     int starYSize;
     int starRadius;
     int numStars;
+    int mapXBase;   /* mapXOff/mapYOff before centring the loaded map */
+    int mapYBase;
 } PWMAPDRAW;
